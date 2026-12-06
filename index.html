@@ -43,10 +43,10 @@ button{font:700 20px system-ui;padding:10px 32px;border:0;border-radius:6px;back
 <tr><td>Move / jump / sprint</td><td>WASD / Space / Shift</td></tr>
 <tr><td>Look</td><td>Move the mouse or trackpad (or arrow keys)</td></tr>
 <tr><td>Shoot / swing / place</td><td>Click or Enter (hold to repeat)</td></tr>
-<tr><td>Wall / floor / ramp / cone</td><td>Q or Z / X / C / V</td></tr>
+<tr><td>Wall / floor / ramp / cone</td><td>Q or Z / X / C / V to choose, then click (hold click to keep building)</td></tr>
 <tr><td>Pickaxe / rifle / shotgun</td><td>1 / 2 / 3</td></tr>
 <tr><td>Shotgun headshot</td><td>One shot knocks a bot out</td></tr>
-<tr><td>Edit your build / confirm</td><td>G</td></tr>
+<tr><td>Edit the build you look at</td><td>Hold G, drag, release G (or tap G, click, tap G)</td></tr>
 <tr><td>Select edit tiles</td><td>Click or drag</td></tr>
 <tr><td>Reset edit</td><td>Right-click or T</td></tr>
 <tr><td>Rotate ramp (while editing) / reload</td><td>R</td></tr>
@@ -306,7 +306,7 @@ function placePiece(spec, owner) {
   if (pieces.has(key)) return false;
   const x = spec.i * CELL, z = spec.j * CELL;
   if (x < -HALF || x >= HALF || z < -HALF || z >= HALF || spec.k < 0 || spec.k > 8) return false;
-  const p = Object.assign({}, spec, {key, owner, removed: new Set(), hp: TYPES[spec.type].hp,
+  const p = Object.assign({}, spec, {key, owner, removed: new Set(), hp: TYPES[spec.type].hp, pop: 0.25,
     mat: lam(owner === 'you' ? 0xc8914f : 0x9a5560)});
   buildPiece(p);
   pieces.set(key, p);
@@ -332,7 +332,7 @@ let mode = 'rifle', running = false, score = 0, time = 0, cooldown = 0, held = f
 const keys = {};
 
 let aimNear = 0;
-const pivot = new V3(), CAMD = 3.5, SHOULDER = 1.1, UP = new V3(0, 1, 0);
+const pivot = new V3(), CAMD = 4.5, SHOULDER = 1.1, UP = new V3(0, 1, 0);
 const GUNS = {
   rifle: {mag: 30, rate: 0.18, reload: 1.5, pellets: 1, spread: 0, head: 50, body: 25, piece: 25, range: 90, tip: 1.3, colour: 0xffee66},
   shotgun: {mag: 5, rate: 0.9, reload: 2.2, pellets: 8, spread: 0.06, head: 100, body: 14, piece: 12, range: 40, tip: 1.45, colour: 0xffaa33}
@@ -356,12 +356,46 @@ function targetSpec() {
   return {type: mode, i, j, k: Math.max(0, k), dir};
 }
 
+// ---------- snapping: build where the crosshair points ----------
+const REACH = 14;
+const inBounds = s => { const x = s.i * CELL, z = s.j * CELL; return !(x < -HALF || x >= HALF || z < -HALF || z >= HALF || s.k < 0 || s.k > 8); };
+function specCenter(s) {
+  const x = s.i * CELL + CELL / 2, z = s.j * CELL + CELL / 2, y = s.k * H;
+  if (s.type === 'wall') { const [dx, dz] = DIRS[s.dir]; return new V3(x + dx * CELL / 2, y + H / 2, z + dz * CELL / 2); }
+  if (s.type === 'floor') return new V3(x, y + 0.1, z);
+  if (s.type === 'ramp') return new V3(x, y + H / 2, z);
+  return new V3(x, y + 0.8, z);
+}
+// Looks at what the crosshair touches (ground or your builds) and picks the nearest free slot there.
+// With nothing to snap to (looking at the sky), it falls back to building in front of the player.
+function buildSpec() {
+  const hit = aim(pieceMeshes().concat(ground), 40);
+  if (!hit || hit.point.distanceTo(you.pos) > REACH + 4) return targetSpec();
+  const P = hit.point.clone();
+  if (hit.face) P.addScaledVector(hit.face.normal, 0.6); // step off the surface so we pick the slot in front of it
+  const ci = Math.floor(P.x / CELL), cj = Math.floor(P.z / CELL), ck = Math.floor(P.y / H);
+  const seen = new Set(), dirs = mode === 'wall' ? [0, 1, 2, 3] : [facing()];
+  let best = null, bestD = Infinity;
+  for (let i = ci - 1; i <= ci + 1; i++) for (let j = cj - 1; j <= cj + 1; j++) for (let k = ck - 1; k <= ck + 1; k++) {
+    for (const dir of dirs) {
+      const sp = {type: mode, i, j, k, dir};
+      const key = pieceKey(sp);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      if (pieces.has(key) || !inBounds(sp)) continue;
+      const c = specCenter(sp), d = c.distanceTo(P);
+      if (d < bestD && c.distanceTo(you.pos) <= REACH) { best = sp; bestD = d; }
+    }
+  }
+  return best || targetSpec();
+}
+
 const preview = new THREE.Group();
 scene.add(preview);
 const previewMat = new THREE.MeshBasicMaterial({color: 0x3aa0ff, transparent: true, opacity: 0.35, depthWrite: false});
 let previewKey = '';
 function updatePreview() {
-  const spec = TYPES[mode] && !edit ? targetSpec() : null;
+  const spec = TYPES[mode] && !edit ? buildSpec() : null;
   const key = spec ? pieceKey(spec) + ',' + spec.dir : '';
   if (key === previewKey) return;
   previewKey = key;
@@ -393,7 +427,7 @@ function startEdit() {
   const hit = aim(pieceMeshes(), 14);
   if (!hit || hit.object.userData.piece.owner !== 'you') return;
   const piece = hit.object.userData.piece;
-  edit = {piece, sel: new Set(piece.removed), dir: piece.dir, group: new THREE.Group(), last: -1};
+  edit = {piece, sel: new Set(piece.removed), dir: piece.dir, group: new THREE.Group(), last: -1, hover: -1, t0: performance.now(), fromHold: false};
   scene.add(edit.group);
   piece.group.visible = false;
   drawEdit();
@@ -405,9 +439,9 @@ function drawEdit() {
   const spec = Object.assign({}, edit.piece, {dir: edit.dir});
   const n = TYPES[spec.type].n;
   for (let t = 0; t < n * n; t++) {
-    const on = edit.sel.has(t);
+    const on = edit.sel.has(t), hov = t === edit.hover;
     const geo = tileGeometry(tileShape(spec, t));
-    const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({color: on ? 0xffffff : 0x2b8cff, transparent: true, opacity: on ? 0.15 : 0.65, side: THREE.DoubleSide}));
+    const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({color: hov ? 0xffd23f : on ? 0xffffff : 0x2b8cff, transparent: true, opacity: hov ? 0.85 : on ? 0.15 : 0.65, side: THREE.DoubleSide}));
     mesh.userData.tile = t;
     mesh.add(new THREE.LineSegments(new THREE.EdgesGeometry(geo), new THREE.LineBasicMaterial({color: 0xffffff})));
     edit.group.add(mesh);
@@ -491,6 +525,7 @@ const armL = limb(0.2, 0.6, 0.22, 0x2a9d8f, 0.48, 1.4, 0, player);
 const armR = limb(0.2, 0.6, 0.22, 0x2a9d8f, -0.48, 1.4, 0, player);
 scene.add(player);
 player.scale.setScalar(0.75);
+
 // Weapons are built pointing along +z with the grip at the origin.
 const holder = new THREE.Group();
 holder.position.set(-0.48, 1.4, 0);
@@ -686,7 +721,7 @@ function action(newPress) {
   if (edit) pickTile(newPress);
   else if (mode === 'pickaxe') { if (cooldown <= 0) swingPickaxe(); }
   else if (GUNS[mode]) { if (cooldown <= 0) shoot(); }
-  else if (placePiece(targetSpec(), 'you')) cooldown = 0.08;
+  else if ((newPress || cooldown <= 0) && placePiece(buildSpec(), 'you')) cooldown = newPress ? 0.3 : 0.12; // one piece per click, then repeats while held
 }
 
 // ---------- input ----------
@@ -742,8 +777,15 @@ addEventListener('keydown', e => {
   keys[e.code] = true;
   if (e.repeat) return;
   const build = {KeyQ: 'wall', KeyZ: 'wall', KeyX: 'floor', KeyC: 'ramp', KeyV: 'cone', Digit1: 'pickaxe', Digit2: 'rifle', Digit3: 'shotgun'}[e.code];
-  if (build) { if (edit) endEdit(false); if (build !== mode) you.reload = 0; mode = build; }
-  if (e.code === 'KeyG') edit ? endEdit(true) : startEdit();
+  if (build) {
+    if (edit) endEdit(false);
+    if (build !== mode) you.reload = 0;
+    mode = build;
+  }
+  if (e.code === 'KeyG') {
+    if (edit) endEdit(true);
+    else { startEdit(); if (edit) edit.fromHold = true; }
+  }
   if (e.code === 'KeyT' && edit) { edit.sel.clear(); drawEdit(); }
   if (e.code === 'KeyR') {
     if (edit) { if (edit.piece.type === 'ramp') { edit.dir = (edit.dir + 1) % 4; drawEdit(); } }
@@ -757,6 +799,8 @@ addEventListener('keydown', e => {
 addEventListener('keyup', e => {
   keys[e.code] = false;
   if (e.code === 'Enter') held = false;
+  // hold G, drag over tiles, let go of G to confirm (a quick tap keeps the editor open instead)
+  if (e.code === 'KeyG' && edit && edit.fromHold && performance.now() - edit.t0 > 300) endEdit(true);
 });
 
 // ---------- main loop ----------
@@ -799,7 +843,12 @@ function update(dt) {
     you.reload -= dt;
     if (you.reload <= 0 && GUNS[mode]) you.ammo[mode] = GUNS[mode].mag;
   }
+  if (edit) {
+    const h = aim(edit.group.children, 20), t = h ? h.object.userData.tile : -1;
+    if (t !== edit.hover) { edit.hover = t; drawEdit(); }
+  }
   if (held) action(false);
+  pieces.forEach(p => { if (p.pop > 0) { p.pop = Math.max(0, p.pop - dt); const v = p.pop * 1.6; p.mat.emissive.setRGB(v, v, v); } });
   if (time - you.lastHit > 5) you.hp = Math.min(100, you.hp + 8 * dt);
   bots.forEach(b => updateBot(b, dt));
   for (let i = tracers.length - 1; i >= 0; i--) {
