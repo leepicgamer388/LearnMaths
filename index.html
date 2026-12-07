@@ -486,7 +486,7 @@ function box(w, h, d, colour, x, y, z, parent) {
   parent.add(m);
   return m;
 }
-function spawnBot() {
+function spawnBot(false) {
   const g = new THREE.Group();
   const shirt = [0xe0533d, 0x8e5bd0, 0xe09a2d, 0x2aa89a][Math.floor(Math.random() * 4)];
   const parts = [
